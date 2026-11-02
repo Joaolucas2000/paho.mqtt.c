@@ -1422,14 +1422,36 @@ int WebSocket_upgrade( networkHandles *net )
 		{
 			const char *p;
 
-			read_buf = WebSocket_getRawSocketData(net, 1024u, &rcv, &rc);
-			if (rc == SOCKET_ERROR)
-				goto exit;
+			/* uaiFactory: le os cabecalhos do upgrade em laco, ate o terminador
+			 * "\r\n\r\n", como o paho Python (_WebsocketWrapper._do_handshake).
+			 * O original pedia 1024 bytes de uma vez; quando a resposta 101 do
+			 * servidor (ex.: nginx na frente do mosquitto) era menor e o servidor
+			 * parava para esperar o cliente, a leitura do restante devolvia 0 e
+			 * virava SOCKET_ERROR -- o cliente fechava logo apos o 101, antes do
+			 * CONNECT. Ler so' o que existe, byte a byte, ate "\r\n\r\n", evita
+			 * isso. O Sec-WebSocket-Accept continua exigido e conferido abaixo. */
+			char ws_resp[8192];
+			size_t ws_len = 0u;
+			while (ws_len < sizeof(ws_resp))
+			{
+				size_t ws_n = 0u;
+				char *ws_b = WebSocket_getRawSocketData(net, 1u, &ws_n, &rc);
+				if (rc == SOCKET_ERROR)
+					goto exit;
+				if (ws_b == NULL || ws_n == 0u)
+					break;
+				ws_resp[ws_len++] = *ws_b;
+				if (ws_len >= 4u &&
+					memcmp(&ws_resp[ws_len - 4], "\r\n\r\n", 4) == 0)
+					break;
+			}
+			read_buf = ws_resp;
+			rcv = ws_len;
 
 			/* Did we read the whole response? */
-			if (read_buf && rcv > 4 && memcmp(&read_buf[rcv-4], "\r\n\r\n", 4) != 0)
+			if (rcv < 4u || memcmp(&read_buf[rcv-4], "\r\n\r\n", 4) != 0)
 			{
-				Log(TRACE_PROTOCOL, -1, "WebSocket HTTP upgrade response read not complete %lu", rcv);
+				Log(TRACE_PROTOCOL, -1, "WebSocket HTTP upgrade response read not complete %lu", (unsigned long)rcv);
 				rc = SOCKET_ERROR;
 				goto exit;
 			}
